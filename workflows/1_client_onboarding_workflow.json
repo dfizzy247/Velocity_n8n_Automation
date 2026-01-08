@@ -1,0 +1,536 @@
+{
+  "name": "Client Onboarding Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "new-client-onboarding",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "webhook-trigger",
+      "name": "New Client Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "client-onboarding-webhook"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Validate required fields\nconst requiredFields = ['clientName', 'clientEmail', 'serviceType', 'companyName'];\nconst missingFields = [];\n\nfor (const field of requiredFields) {\n  if (!items[0].json[field]) {\n    missingFields.push(field);\n  }\n}\n\nif (missingFields.length > 0) {\n  throw new Error(`Missing required fields: ${missingFields.join(', ')}`);\n}\n\n// Validate email format\nconst emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nif (!emailRegex.test(items[0].json.clientEmail)) {\n  throw new Error('Invalid email format');\n}\n\n// Validate phone if provided\nif (items[0].json.clientPhone) {\n  const phoneRegex = /^[+]?[(]?[0-9]{1,4}[)]?[-\\s\\.]?[(]?[0-9]{1,4}[)]?[-\\s\\.]?[0-9]{1,9}$/;\n  if (!phoneRegex.test(items[0].json.clientPhone)) {\n    throw new Error('Invalid phone format');\n  }\n}\n\nreturn items;"
+      },
+      "id": "validate-input",
+      "name": "Validate Client Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "create",
+        "email": "={{ $json.clientEmail }}",
+        "additionalFields": {
+          "firstname": "={{ $json.clientName.split(' ')[0] }}",
+          "lastname": "={{ $json.clientName.split(' ').slice(1).join(' ') || $json.clientName.split(' ')[0] }}",
+          "phone": "={{ $json.clientPhone }}",
+          "company": "={{ $json.companyName }}",
+          "lifecyclestage": "customer",
+          "hs_lead_status": "NEW"
+        }
+      },
+      "id": "create-hubspot-contact",
+      "name": "Create HubSpot Contact",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 1,
+      "position": [650, 200],
+      "credentials": {
+        "hubspotApi": {
+          "id": "1",
+          "name": "HubSpot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "company",
+        "operation": "create",
+        "name": "={{ $json.companyName }}",
+        "additionalFields": {
+          "domain": "={{ $json.clientEmail.split('@')[1] }}",
+          "industry": "={{ $json.serviceType }}",
+          "lifecyclestage": "customer",
+          "description": "Client onboarded on {{ $now.toISO() }}"
+        }
+      },
+      "id": "create-hubspot-company",
+      "name": "Create HubSpot Company",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 1,
+      "position": [650, 400],
+      "credentials": {
+        "hubspotApi": {
+          "id": "1",
+          "name": "HubSpot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "name": "={{ $json.companyName }} - {{ $json.clientName }}",
+        "folderId": {
+          "__rl": true,
+          "value": "ROOT_CLIENTS_FOLDER_ID",
+          "mode": "id"
+        }
+      },
+      "id": "create-client-folder",
+      "name": "Create Client Folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [850, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "2",
+          "name": "Google Drive OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "folder-contracts",
+              "name": "folderName",
+              "value": "Contracts",
+              "type": "string"
+            },
+            {
+              "id": "folder-brand",
+              "name": "folderName",
+              "value": "Brand Assets",
+              "type": "string"
+            },
+            {
+              "id": "folder-briefs",
+              "name": "folderName",
+              "value": "Content Briefs",
+              "type": "string"
+            },
+            {
+              "id": "folder-deliverables",
+              "name": "folderName",
+              "value": "Deliverables",
+              "type": "string"
+            },
+            {
+              "id": "folder-analytics",
+              "name": "folderName",
+              "value": "Analytics Reports",
+              "type": "string"
+            },
+            {
+              "id": "folder-meetings",
+              "name": "folderName",
+              "value": "Meeting Notes",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "create-subfolder-list",
+      "name": "Create Subfolder List",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "split-subfolders",
+      "name": "Split Subfolders",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "name": "={{ $json.folderName }}",
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $node['Create Client Folder'].json.id }}",
+          "mode": "id"
+        }
+      },
+      "id": "create-subfolder",
+      "name": "Create Subfolder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1450, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "2",
+          "name": "Google Drive OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const clientName = $node['Validate Client Data'].json.clientName;\nconst companyName = $node['Validate Client Data'].json.companyName;\nconst serviceType = $node['Validate Client Data'].json.serviceType;\nconst folderLink = $node['Create Client Folder'].json.webViewLink;\nconst startDate = $node['Validate Client Data'].json.startDate || new Date().toISOString();\n\nconst emailBody = `\nDear ${clientName},\n\nWelcome to Velocity Content Studios! We're thrilled to have ${companyName} as our newest client.\n\nYour onboarding is now complete, and we've set up everything you need to get started:\n\n✅ Your dedicated project folder: ${folderLink}\n✅ Access to our client portal\n✅ Your account manager has been assigned\n✅ Initial project kickoff scheduled\n\nService Package: ${serviceType}\n\nNext Steps:\n1. Upload your brand assets to the 'Brand Assets' folder\n2. Review and sign the service agreement (link below)\n3. Schedule your kickoff call with our team\n4. Complete the client questionnaire\n\nYour dedicated account manager will reach out within 24 hours to schedule your kickoff call.\n\nIf you have any questions, please don't hesitate to reach out.\n\nBest regards,\nThe Velocity Content Studios Team\n`;\n\nreturn [{\n  json: {\n    to: $node['Validate Client Data'].json.clientEmail,\n    subject: `Welcome to Velocity Content Studios, ${clientName}!`,\n    body: emailBody,\n    clientName: clientName,\n    companyName: companyName,\n    folderLink: folderLink\n  }\n}];"
+      },
+      "id": "prepare-welcome-email",
+      "name": "Prepare Welcome Email",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1650, 200]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "ccList": "team@velocitycontentstudios.com"
+        }
+      },
+      "id": "send-welcome-email",
+      "name": "Send Welcome Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [1850, 200],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "3",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "list",
+        "operation": "create",
+        "space": "CLIENTS_SPACE_ID",
+        "folderless": false,
+        "folder": "ACTIVE_CLIENTS_FOLDER_ID",
+        "name": "={{ $node['Validate Client Data'].json.companyName }} - {{ $node['Validate Client Data'].json.serviceType }}",
+        "content": "Client: {{ $node['Validate Client Data'].json.clientName }}\\nEmail: {{ $node['Validate Client Data'].json.clientEmail }}\\nStart Date: {{ $node['Validate Client Data'].json.startDate || $now.toISO() }}\\nContract Value: ${{ $node['Validate Client Data'].json.contractValue || 'TBD' }}",
+        "additionalFields": {
+          "status": "active",
+          "priority": 3
+        }
+      },
+      "id": "create-clickup-project",
+      "name": "Create ClickUp Project",
+      "type": "n8n-nodes-base.clickUp",
+      "typeVersion": 1,
+      "position": [1650, 400],
+      "credentials": {
+        "clickUpApi": {
+          "id": "4",
+          "name": "ClickUp API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "create",
+        "list": "={{ $node['Create ClickUp Project'].json.id }}",
+        "name": "Client Onboarding Checklist",
+        "additionalFields": {
+          "description": "Complete all onboarding steps for {{ $node['Validate Client Data'].json.companyName }}",
+          "status": "to do",
+          "priority": 1,
+          "markdown_description": "## Onboarding Tasks\\n\\n- [ ] Collect brand assets\\n- [ ] Review and sign contract\\n- [ ] Complete client questionnaire\\n- [ ] Schedule kickoff call\\n- [ ] Set up content calendar\\n- [ ] Define KPIs and goals\\n- [ ] Grant platform access"
+        }
+      },
+      "id": "create-onboarding-tasks",
+      "name": "Create Onboarding Tasks",
+      "type": "n8n-nodes-base.clickUp",
+      "typeVersion": 1,
+      "position": [1850, 400],
+      "credentials": {
+        "clickUpApi": {
+          "id": "4",
+          "name": "ClickUp API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#new-clients",
+        "text": "🎉 New Client Onboarded!",
+        "attachments": [
+          {
+            "color": "#36a64f",
+            "fields": {
+              "field": [
+                {
+                  "short": true,
+                  "title": "Client Name",
+                  "value": "={{ $node['Validate Client Data'].json.clientName }}"
+                },
+                {
+                  "short": true,
+                  "title": "Company",
+                  "value": "={{ $node['Validate Client Data'].json.companyName }}"
+                },
+                {
+                  "short": true,
+                  "title": "Service Type",
+                  "value": "={{ $node['Validate Client Data'].json.serviceType }}"
+                },
+                {
+                  "short": true,
+                  "title": "Contract Value",
+                  "value": "$={{ $node['Validate Client Data'].json.contractValue || 'TBD' }}"
+                },
+                {
+                  "short": false,
+                  "title": "Project Link",
+                  "value": "={{ $node['Create ClickUp Project'].json.url }}"
+                }
+              ]
+            }
+          }
+        ],
+        "otherOptions": {
+          "username": "Onboarding Bot",
+          "icon_emoji": ":rocket:"
+        }
+      },
+      "id": "notify-team-slack",
+      "name": "Notify Team on Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [2050, 300],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO client_onboarding_log (client_name, client_email, company_name, service_type, contract_value, onboarding_date, crm_contact_id, crm_company_id, project_id, folder_id, status) VALUES ('{{ $node['Validate Client Data'].json.clientName }}', '{{ $node['Validate Client Data'].json.clientEmail }}', '{{ $node['Validate Client Data'].json.companyName }}', '{{ $node['Validate Client Data'].json.serviceType }}', {{ $node['Validate Client Data'].json.contractValue || 0 }}, '{{ $now.toISO() }}', '{{ $node['Create HubSpot Contact'].json.id }}', '{{ $node['Create HubSpot Company'].json.id }}', '{{ $node['Create ClickUp Project'].json.id }}', '{{ $node['Create Client Folder'].json.id }}', 'completed')"
+      },
+      "id": "log-to-database",
+      "name": "Log to Database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [2250, 300],
+      "credentials": {
+        "postgres": {
+          "id": "6",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"success\": true,\n  \"message\": \"Client onboarding completed successfully\",\n  \"data\": {\n    \"clientId\": $node['Create HubSpot Contact'].json.id,\n    \"companyId\": $node['Create HubSpot Company'].json.id,\n    \"projectId\": $node['Create ClickUp Project'].json.id,\n    \"folderId\": $node['Create Client Folder'].json.id,\n    \"folderUrl\": $node['Create Client Folder'].json.webViewLink\n  }\n} }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "webhook-response",
+      "name": "Send Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2450, 300]
+    }
+  ],
+  "connections": {
+    "New Client Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Client Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Client Data": {
+      "main": [
+        [
+          {
+            "node": "Create HubSpot Contact",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Create HubSpot Company",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Create Client Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Client Folder": {
+      "main": [
+        [
+          {
+            "node": "Create Subfolder List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Subfolder List": {
+      "main": [
+        [
+          {
+            "node": "Split Subfolders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Subfolders": {
+      "main": [
+        [
+          {
+            "node": "Create Subfolder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Subfolder": {
+      "main": [
+        [
+          {
+            "node": "Split Subfolders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create HubSpot Contact": {
+      "main": [
+        [
+          {
+            "node": "Prepare Welcome Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create HubSpot Company": {
+      "main": [
+        [
+          {
+            "node": "Create ClickUp Project",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Welcome Email": {
+      "main": [
+        [
+          {
+            "node": "Send Welcome Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create ClickUp Project": {
+      "main": [
+        [
+          {
+            "node": "Create Onboarding Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Welcome Email": {
+      "main": [
+        [
+          {
+            "node": "Notify Team on Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Onboarding Tasks": {
+      "main": [
+        [
+          {
+            "node": "Notify Team on Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Team on Slack": {
+      "main": [
+        [
+          {
+            "node": "Log to Database",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Database": {
+      "main": [
+        [
+          {
+            "node": "Send Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2026-01-08T13:22:00.000Z",
+      "updatedAt": "2026-01-08T13:22:00.000Z",
+      "id": "1",
+      "name": "Client Management"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-08T13:22:00.000Z",
+  "versionId": "1"
+}

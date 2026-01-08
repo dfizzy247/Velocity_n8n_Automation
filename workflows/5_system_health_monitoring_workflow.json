@@ -1,0 +1,360 @@
+{
+  "name": "System Health Monitoring & Alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        },
+        "options": {
+          "timezone": "America/New_York"
+        }
+      },
+      "id": "health-check-schedule",
+      "name": "15-Minute Health Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT workflow_name, COUNT(*) as total_executions, SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as failed_executions, AVG(execution_time) as avg_execution_time FROM workflow_executions WHERE executed_at > NOW() - INTERVAL '15 minutes' GROUP BY workflow_name"
+      },
+      "id": "query-executions",
+      "name": "Query Recent Executions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [450, 400],
+      "credentials": {
+        "postgres": {
+          "id": "6",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const executions = items;\nconst issues = [];\n\nfor (const workflow of executions) {\n  const errorRate = workflow.json.total_executions > 0 \n    ? (workflow.json.failed_executions / workflow.json.total_executions * 100).toFixed(2)\n    : 0;\n  \n  // Flag workflows with high error rates\n  if (errorRate > 10) {\n    issues.push({\n      workflow: workflow.json.workflow_name,\n      errorRate: errorRate,\n      failedCount: workflow.json.failed_executions,\n      totalCount: workflow.json.total_executions,\n      severity: errorRate > 50 ? 'critical' : errorRate > 25 ? 'high' : 'medium',\n      type: 'high_error_rate'\n    });\n  }\n  \n  // Flag slow workflows (> 1 minute)\n  if (workflow.json.avg_execution_time > 60000) {\n    issues.push({\n      workflow: workflow.json.workflow_name,\n      issue: 'slow_execution',\n      avgTime: (workflow.json.avg_execution_time / 1000).toFixed(2) + 's',\n      severity: 'low',\n      type: 'slow_execution'\n    });\n  }\n}\n\nreturn [{\n  json: {\n    workflowIssues: issues,\n    hasWorkflowIssues: issues.length > 0,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "analyze-failures",
+      "name": "Analyze Failure Rates",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [650, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 1 as health_check, pg_database_size(current_database()) as db_size, (SELECT COUNT(*) FROM pg_stat_activity) as active_connections"
+      },
+      "id": "test-db-connection",
+      "name": "Test Database Connection",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [650, 550],
+      "credentials": {
+        "postgres": {
+          "id": "6",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const dbCheck = items[0].json;\n\nconst dbIssues = [];\n\n// Check database size (alert if > 80% of expected limit)\nconst dbSizeGB = (dbCheck.db_size / 1024 / 1024 / 1024).toFixed(2);\nconst maxSizeGB = 10; // Adjust based on your plan\n\nif (dbSizeGB > maxSizeGB * 0.8) {\n  dbIssues.push({\n    type: 'database_size',\n    currentSize: dbSizeGB + 'GB',\n    maxSize: maxSizeGB + 'GB',\n    severity: dbSizeGB > maxSizeGB * 0.95 ? 'critical' : 'warning'\n  });\n}\n\n// Check connection count\nif (dbCheck.active_connections > 80) {\n  dbIssues.push({\n    type: 'high_connections',\n    connections: dbCheck.active_connections,\n    severity: dbCheck.active_connections > 95 ? 'critical' : 'warning'\n  });\n}\n\nreturn [{\n  json: {\n    databaseIssues: dbIssues,\n    hasDatabaseIssues: dbIssues.length > 0,\n    dbSize: dbSizeGB,\n    connections: dbCheck.active_connections\n  }\n}];"
+      },
+      "id": "analyze-db-health",
+      "name": "Analyze Database Health",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [850, 550]
+    },
+    {
+      "parameters": {
+        "mode": "mergeByPosition",
+        "options": {}
+      },
+      "id": "merge-health-data",
+      "name": "Combine Health Data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [1050, 475]
+    },
+    {
+      "parameters": {
+        "functionCode": "const workflowData = items[0].json;\nconst dbData = items[1]?.json || {};\n\nconst allIssues = [\n  ...(workflowData.workflowIssues || []),\n  ...(dbData.databaseIssues || [])\n];\n\nconst criticalCount = allIssues.filter(i => i.severity === 'critical').length;\nconst highCount = allIssues.filter(i => i.severity === 'high').length;\nconst mediumCount = allIssues.filter(i => i.severity === 'medium').length;\nconst warningCount = allIssues.filter(i => i.severity === 'warning').length;\n\nlet overallHealth = 'healthy';\nlet alertLevel = 'none';\n\nif (criticalCount > 0) {\n  overallHealth = 'critical';\n  alertLevel = 'immediate';\n} else if (highCount > 2) {\n  overallHealth = 'degraded';\n  alertLevel = 'urgent';\n} else if (highCount > 0 || mediumCount > 3 || warningCount > 5) {\n  overallHealth = 'warning';\n  alertLevel = 'attention';\n}\n\nreturn [{\n  json: {\n    overallHealth: overallHealth,\n    alertLevel: alertLevel,\n    allIssues: allIssues,\n    criticalCount: criticalCount,\n    highCount: highCount,\n    mediumCount: mediumCount,\n    warningCount: warningCount,\n    totalIssues: allIssues.length,\n    timestamp: new Date().toISOString(),\n    dbSize: dbData.dbSize || 'N/A',\n    dbConnections: dbData.connections || 0\n  }\n}];"
+      },
+      "id": "calculate-health",
+      "name": "Calculate Overall Health",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1250, 475]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.totalIssues }}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "check-alerts-needed",
+      "name": "Should Send Alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1450, 475]
+    },
+    {
+      "parameters": {
+        "channel": "#system-alerts",
+        "text": "={{ $json.overallHealth === 'critical' ? '🚨' : $json.overallHealth === 'degraded' ? '⚠️' : '⚡' }} System Health Alert - {{ $json.overallHealth.toUpperCase() }}",
+        "attachments": [
+          {
+            "color": "={{ $json.overallHealth === 'critical' ? '#ff0000' : $json.overallHealth === 'degraded' ? '#ff9900' : '#ffcc00' }}",
+            "fields": {
+              "field": [
+                {
+                  "short": true,
+                  "title": "Overall Status",
+                  "value": "={{ $json.overallHealth }}"
+                },
+                {
+                  "short": true,
+                  "title": "Total Issues",
+                  "value": "={{ $json.totalIssues }}"
+                },
+                {
+                  "short": true,
+                  "title": "Critical Issues",
+                  "value": "={{ $json.criticalCount }}"
+                },
+                {
+                  "short": true,
+                  "title": "High Priority",
+                  "value": "={{ $json.highCount }}"
+                },
+                {
+                  "short": false,
+                  "title": "Issues Detected",
+                  "value": "={{ $json.allIssues.map(i => `• ${i.workflow || i.type}: ${i.errorRate || i.currentSize || i.connections || 'Issue detected'}`).join('\\n') }}"
+                },
+                {
+                  "short": true,
+                  "title": "DB Size",
+                  "value": "={{ $json.dbSize }}GB"
+                },
+                {
+                  "short": true,
+                  "title": "DB Connections",
+                  "value": "={{ $json.dbConnections }}"
+                },
+                {
+                  "short": false,
+                  "title": "Timestamp",
+                  "value": "={{ new Date($json.timestamp).toLocaleString() }}"
+                }
+              ]
+            }
+          }
+        ],
+        "otherOptions": {
+          "username": "System Monitor",
+          "icon_emoji": ":warning:"
+        }
+      },
+      "id": "send-alert",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1650, 400],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system_health_log (overall_health, alert_level, critical_count, high_count, medium_count, warning_count, total_issues, issues_detail, db_size_gb, db_connections, checked_at) VALUES ('{{ $json.overallHealth }}', '{{ $json.alertLevel }}', {{ $json.criticalCount }}, {{ $json.highCount }}, {{ $json.mediumCount }}, {{ $json.warningCount }}, {{ $json.totalIssues }}, '{{ JSON.stringify($json.allIssues) }}', {{ $json.dbSize || 0 }}, {{ $json.dbConnections }}, '{{ $json.timestamp }}')"
+      },
+      "id": "log-health-status",
+      "name": "Record Health Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1650, 550],
+      "credentials": {
+        "postgres": {
+          "id": "6",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "mergeByPosition",
+        "options": {}
+      },
+      "id": "merge-logging",
+      "name": "Merge Logging Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [1850, 475]
+    }
+  ],
+  "connections": {
+    "15-Minute Health Check": {
+      "main": [
+        [
+          {
+            "node": "Query Recent Executions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Test Database Connection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Recent Executions": {
+      "main": [
+        [
+          {
+            "node": "Analyze Failure Rates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Failure Rates": {
+      "main": [
+        [
+          {
+            "node": "Combine Health Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test Database Connection": {
+      "main": [
+        [
+          {
+            "node": "Analyze Database Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Database Health": {
+      "main": [
+        [
+          {
+            "node": "Combine Health Data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Combine Health Data": {
+      "main": [
+        [
+          {
+            "node": "Calculate Overall Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Overall Health": {
+      "main": [
+        [
+          {
+            "node": "Should Send Alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Send Alert?": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Record Health Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Health Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Slack Alert": {
+      "main": [
+        [
+          {
+            "node": "Merge Logging Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Health Status": {
+      "main": [
+        [
+          {
+            "node": "Merge Logging Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2026-01-08T13:22:00.000Z",
+      "updatedAt": "2026-01-08T13:22:00.000Z",
+      "id": "5",
+      "name": "System Monitoring"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-08T13:22:00.000Z",
+  "versionId": "1"
+}

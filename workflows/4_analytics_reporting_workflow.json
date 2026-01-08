@@ -1,0 +1,386 @@
+{
+  "name": "Performance Analytics & Client Reporting",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 1 * *"
+            }
+          ]
+        },
+        "options": {
+          "timezone": "America/New_York"
+        }
+      },
+      "id": "monthly-schedule",
+      "name": "Monthly Report Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 400]
+    },
+    {
+      "parameters": {
+        "functionCode": "const now = new Date();\n\n// Calculate last month's date range\nconst monthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);\nconst monthEnd = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);\n\nreturn [{\n  json: {\n    reportType: 'Monthly',\n    monthStart: monthStart.toISOString(),\n    monthEnd: monthEnd.toISOString(),\n    monthName: monthStart.toLocaleString('default', { month: 'long', year: 'numeric' }),\n    reportDate: now.toISOString()\n  }\n}];"
+      },
+      "id": "calculate-date-range",
+      "name": "Calculate Date Range",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, client_name, company_name, client_email FROM clients WHERE status = 'active' AND report_frequency = 'monthly'"
+      },
+      "id": "get-clients",
+      "name": "Fetch Active Clients",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [650, 400],
+      "credentials": {
+        "postgres": {
+          "id": "6",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "split-clients",
+      "name": "Process Each Client",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM daily_analytics WHERE client_id = {{ $json.id }} AND date >= '{{ $node['Calculate Date Range'].json.monthStart }}' AND date <= '{{ $node['Calculate Date Range'].json.monthEnd }}' ORDER BY date ASC"
+      },
+      "id": "get-analytics-data",
+      "name": "Fetch Analytics for Period",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1050, 400],
+      "credentials": {
+        "postgres": {
+          "id": "6",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const analyticsData = items;\nconst client = $node['Process Each Client'].json;\nconst dateRange = $node['Calculate Date Range'].json;\n\nif (!analyticsData || analyticsData.length === 0) {\n  return [{\n    json: {\n      client: client,\n      hasData: false,\n      message: 'No analytics data available for this period'\n    }\n  }];\n}\n\n// Initialize totals\nconst totals = {\n  website: {\n    sessions: 0,\n    users: 0,\n    pageviews: 0,\n    conversions: 0,\n    totalBounceRate: 0,\n    totalSessionDuration: 0\n  },\n  social: {\n    impressions: 0,\n    reach: 0,\n    engagement: 0,\n    posts: 0\n  },\n  email: {\n    sent: 0,\n    opens: 0,\n    clicks: 0\n  }\n};\n\nlet dayCount = 0;\n\n// Aggregate data\nfor (const day of analyticsData) {\n  const website = typeof day.json.website_data === 'string' \n    ? JSON.parse(day.json.website_data) \n    : day.json.website_data || {};\n  const social = typeof day.json.social_data === 'string'\n    ? JSON.parse(day.json.social_data)\n    : day.json.social_data || {};\n  const email = typeof day.json.email_data === 'string'\n    ? JSON.parse(day.json.email_data)\n    : day.json.email_data || {};\n  \n  totals.website.sessions += website.sessions || 0;\n  totals.website.users += website.users || 0;\n  totals.website.pageviews += website.pageviews || 0;\n  totals.website.conversions += website.conversions || 0;\n  totals.website.totalBounceRate += website.bounceRate || 0;\n  totals.website.totalSessionDuration += website.avgSessionDuration || 0;\n  \n  totals.social.impressions += social.totalImpressions || 0;\n  totals.social.reach += social.totalReach || 0;\n  totals.social.engagement += social.totalEngagement || 0;\n  totals.social.posts += social.postCount || 0;\n  \n  totals.email.sent += email.sent || 0;\n  totals.email.opens += email.opens || 0;\n  totals.email.clicks += email.clicks || 0;\n  \n  dayCount++;\n}\n\n// Calculate averages\nconst avgBounceRate = dayCount > 0 ? (totals.website.totalBounceRate / dayCount).toFixed(2) : 0;\nconst avgSessionDuration = dayCount > 0 ? Math.floor(totals.website.totalSessionDuration / dayCount) : 0;\n\n// Calculate rates\nconst metrics = {\n  engagementRate: totals.social.reach > 0 ? (totals.social.engagement / totals.social.reach * 100).toFixed(2) : 0,\n  conversionRate: totals.website.sessions > 0 ? (totals.website.conversions / totals.website.sessions * 100).toFixed(2) : 0,\n  emailOpenRate: totals.email.sent > 0 ? (totals.email.opens / totals.email.sent * 100).toFixed(2) : 0,\n  emailClickRate: totals.email.opens > 0 ? (totals.email.clicks / totals.email.opens * 100).toFixed(2) : 0\n};\n\nreturn [{\n  json: {\n    client: client,\n    reportType: dateRange.reportType,\n    monthName: dateRange.monthName,\n    period: {\n      start: dateRange.monthStart,\n      end: dateRange.monthEnd\n    },\n    totals: {\n      ...totals,\n      website: {\n        ...totals.website,\n        avgBounceRate: avgBounceRate,\n        avgSessionDuration: avgSessionDuration\n      }\n    },\n    metrics: metrics,\n    dayCount: dayCount,\n    hasData: true\n  }\n}];"
+      },
+      "id": "aggregate-data",
+      "name": "Aggregate Report Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1250, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.hasData }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-has-data",
+      "name": "Has Analytics Data?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1450, 400]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "title": "={{ $json.client.company_name }} - {{ $json.reportType }} Performance Report - {{ $json.monthName }}",
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "requests",
+              "value": "={{ JSON.stringify([{\n  \"insertText\": {\n    \"location\": { \"index\": 1 },\n    \"text\": `# ${$json.reportType} Performance Report\\n\\n**Client:** ${$json.client.company_name}\\n**Period:** ${$json.monthName}\\n**Generated:** ${new Date().toLocaleDateString()}\\n\\n---\\n\\n## Executive Summary\\n\\nThis report provides a comprehensive overview of your content performance across all platforms during ${$json.monthName}.\\n\\n### Key Highlights\\n\\n- **Total Reach:** ${($json.totals.social.reach + $json.totals.website.users).toLocaleString()} people\\n- **Total Engagement:** ${($json.totals.social.engagement + $json.totals.website.conversions).toLocaleString()} interactions\\n- **Content Published:** ${$json.totals.social.posts} posts\\n- **Website Visitors:** ${$json.totals.website.users.toLocaleString()} unique users\\n\\n---\\n\\n## Website Performance\\n\\n- **Sessions:** ${$json.totals.website.sessions.toLocaleString()}\\n- **Users:** ${$json.totals.website.users.toLocaleString()}\\n- **Pageviews:** ${$json.totals.website.pageviews.toLocaleString()}\\n- **Avg. Session Duration:** ${Math.floor($json.totals.website.avgSessionDuration / 60)} minutes\\n- **Bounce Rate:** ${$json.totals.website.avgBounceRate}%\\n- **Conversions:** ${$json.totals.website.conversions}\\n- **Conversion Rate:** ${$json.metrics.conversionRate}%\\n\\n---\\n\\n## Social Media Performance\\n\\n- **Total Impressions:** ${$json.totals.social.impressions.toLocaleString()}\\n- **Total Reach:** ${$json.totals.social.reach.toLocaleString()}\\n- **Total Engagement:** ${$json.totals.social.engagement.toLocaleString()}\\n- **Engagement Rate:** ${$json.metrics.engagementRate}%\\n- **Posts Published:** ${$json.totals.social.posts}\\n\\n---\\n\\n## Email Marketing Performance\\n\\n- **Emails Sent:** ${$json.totals.email.sent.toLocaleString()}\\n- **Opens:** ${$json.totals.email.opens.toLocaleString()}\\n- **Clicks:** ${$json.totals.email.clicks.toLocaleString()}\\n- **Open Rate:** ${$json.metrics.emailOpenRate}%\\n- **Click-Through Rate:** ${$json.metrics.emailClickRate}%\\n\\n---\\n\\n## Insights & Recommendations\\n\\n### What's Working\\n- Strong engagement rate of ${$json.metrics.engagementRate}% indicates audience connection\\n- ${$json.totals.social.posts} pieces of content published consistently\\n\\n### Areas for Improvement\\n- Continue monitoring conversion optimization opportunities\\n- Explore additional content formats based on top performers\\n\\n### Next Steps\\n- Review top-performing content for replication strategies\\n- Plan content calendar for next month\\n- Schedule strategy session to discuss findings\\n\\n---\\n\\n*Report generated automatically by Velocity Content Studios*`\n  }\n}]) }}"
+            }
+          ]
+        }
+      },
+      "id": "create-report-doc",
+      "name": "Create Report Document",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 1,
+      "position": [1650, 400],
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "8",
+          "name": "Google Docs OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.client.client_email }}",
+        "subject": "Your {{ $json.reportType }} Performance Report - {{ $json.monthName }}",
+        "emailType": "html",
+        "message": "=<html>\n<body style=\"font-family: Arial, sans-serif; line-height: 1.6; color: #333;\">\n  <div style=\"max-width: 600px; margin: 0 auto; padding: 20px;\">\n    <h2 style=\"color: #4A90E2;\">Hi {{ $json.client.client_name }},</h2>\n    \n    <p>Your {{ $json.reportType.toLowerCase() }} performance report for <strong>{{ $json.monthName }}</strong> is ready!</p>\n    \n    <div style=\"background-color: #f5f5f5; padding: 20px; border-radius: 8px; margin: 20px 0;\">\n      <h3 style=\"margin-top: 0; color: #4A90E2;\">Report Highlights:</h3>\n      <ul style=\"list-style: none; padding: 0;\">\n        <li>📊 <strong>Total Reach:</strong> {{ ($json.totals.social.reach + $json.totals.website.users).toLocaleString() }} people</li>\n        <li>💬 <strong>Total Engagement:</strong> {{ $json.totals.social.engagement.toLocaleString() }} interactions</li>\n        <li>📈 <strong>Engagement Rate:</strong> {{ $json.metrics.engagementRate }}%</li>\n        <li>🌐 <strong>Website Visitors:</strong> {{ $json.totals.website.users.toLocaleString() }}</li>\n        <li>✉️ <strong>Email Open Rate:</strong> {{ $json.metrics.emailOpenRate }}%</li>\n      </ul>\n    </div>\n    \n    <p>Please find the detailed report attached. We've included insights, recommendations, and a breakdown of performance across all platforms.</p>\n    \n    <div style=\"background-color: #e8f4f8; padding: 15px; border-left: 4px solid #4A90E2; margin: 20px 0;\">\n      <h4 style=\"margin-top: 0;\">Key Takeaways:</h4>\n      <ul>\n        <li>Your content reached <strong>{{ $json.totals.social.reach.toLocaleString() }}</strong> people this period</li>\n        <li>Engagement rate of <strong>{{ $json.metrics.engagementRate }}%</strong> shows strong audience connection</li>\n        <li><strong>{{ $json.totals.social.posts }}</strong> pieces of content published</li>\n      </ul>\n    </div>\n    \n    <p>We're excited to discuss these results and plan for continued growth. Let's schedule a call to review the report together.</p>\n    \n    <p style=\"margin-top: 30px;\">Best regards,<br>\n    <strong>Velocity Content Studios Team</strong></p>\n    \n    <div style=\"margin-top: 30px; padding-top: 20px; border-top: 1px solid #ddd; font-size: 12px; color: #666;\">\n      <p>View full report: <a href=\"{{ $node['Create Report Document'].json.documentUrl }}\" style=\"color: #4A90E2;\">Click here</a></p>\n    </div>\n  </div>\n</body>\n</html>",
+        "options": {
+          "ccList": "team@velocitycontentstudios.com"
+        }
+      },
+      "id": "send-report-email",
+      "name": "Email Report to Client",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [1850, 400],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "3",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO client_reports (client_id, report_type, period_start, period_end, report_url, sent_at, metrics) VALUES ({{ $json.client.id }}, '{{ $json.reportType }}', '{{ $json.period.start }}', '{{ $json.period.end }}', '{{ $node['Create Report Document'].json.documentUrl }}', '{{ $now.toISO() }}', '{{ JSON.stringify($json.metrics) }}')"
+      },
+      "id": "log-report",
+      "name": "Record Report Delivery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [2050, 400],
+      "credentials": {
+        "postgres": {
+          "id": "6",
+          "name": "PostgreSQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#client-reports",
+        "text": "📊 {{ $json.reportType }} Report Sent",
+        "attachments": [
+          {
+            "color": "#4A90E2",
+            "fields": {
+              "field": [
+                {
+                  "short": true,
+                  "title": "Client",
+                  "value": "={{ $json.client.company_name }}"
+                },
+                {
+                  "short": true,
+                  "title": "Report Type",
+                  "value": "={{ $json.reportType }}"
+                },
+                {
+                  "short": true,
+                  "title": "Engagement Rate",
+                  "value": "={{ $json.metrics.engagementRate }}%"
+                },
+                {
+                  "short": true,
+                  "title": "Total Reach",
+                  "value": "={{ ($json.totals.social.reach + $json.totals.website.users).toLocaleString() }}"
+                },
+                {
+                  "short": false,
+                  "title": "Report Link",
+                  "value": "={{ $node['Create Report Document'].json.documentUrl }}"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "id": "notify-team",
+      "name": "Notify Team of Report Sent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [2250, 400],
+      "credentials": {
+        "slackApi": {
+          "id": "5",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "continue-loop",
+      "name": "Continue to Next Client",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [2450, 400]
+    }
+  ],
+  "connections": {
+    "Monthly Report Schedule": {
+      "main": [
+        [
+          {
+            "node": "Calculate Date Range",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Date Range": {
+      "main": [
+        [
+          {
+            "node": "Fetch Active Clients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Active Clients": {
+      "main": [
+        [
+          {
+            "node": "Process Each Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Each Client": {
+      "main": [
+        [
+          {
+            "node": "Fetch Analytics for Period",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Analytics for Period": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Report Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Report Data": {
+      "main": [
+        [
+          {
+            "node": "Has Analytics Data?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Analytics Data?": {
+      "main": [
+        [
+          {
+            "node": "Create Report Document",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Continue to Next Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Report Document": {
+      "main": [
+        [
+          {
+            "node": "Email Report to Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Report to Client": {
+      "main": [
+        [
+          {
+            "node": "Record Report Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Report Delivery": {
+      "main": [
+        [
+          {
+            "node": "Notify Team of Report Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Team of Report Sent": {
+      "main": [
+        [
+          {
+            "node": "Continue to Next Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue to Next Client": {
+      "main": [
+        [
+          {
+            "node": "Process Each Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2026-01-08T13:22:00.000Z",
+      "updatedAt": "2026-01-08T13:22:00.000Z",
+      "id": "4",
+      "name": "Analytics & Reporting"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-08T13:22:00.000Z",
+  "versionId": "1"
+}
